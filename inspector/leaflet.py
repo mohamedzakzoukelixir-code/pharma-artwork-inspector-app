@@ -10,6 +10,7 @@ strikethrough/colour of such a page stay Not Verifiable.
 """
 import datetime
 import difflib
+from collections import Counter
 import hashlib
 import html
 import io
@@ -623,6 +624,168 @@ def _ocr_tokens(words):
     return toks
 
 
+
+# ---------------------------------------------------------------- side-by-side text comparison
+def _style_diff(a, b):
+    keys = ("font", "size", "bold", "italic", "underline", "strike", "colour")
+    return any({s[k] for s in a["styles"]} != {s[k] for s in b["styles"]} for k in range(len(keys)))
+
+
+def _space_diff(a, b):
+    return a.get("sep", "") != b.get("sep", "") or (a.get("line_end") and b.get("line_end")
+                                                     and (a.get("trail", "") != "") != (b.get("trail", "") != ""))
+
+
+def _char_segments(a, b):
+    """Character-level segments for one changed phrase: what to show on each side."""
+    sa, sb = [], []
+    for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, a, b, autojunk=False).get_opcodes():
+        if tag == "equal":
+            sa.append((a[i1:i2], "eq")); sb.append((b[j1:j2], "eq"))
+        elif tag == "replace":
+            sa.append((a[i1:i2], "chg")); sb.append((b[j1:j2], "chg"))
+        elif tag == "delete":
+            sa.append((a[i1:i2], "del"))
+        else:
+            sb.append((b[j1:j2], "ins"))
+    return sa, sb
+
+
+def _diff_page(ta, tb, ocr):
+    """Aligned lines for the side-by-side view: every word marked equal, changed, deleted, added or format-only."""
+    sm = difflib.SequenceMatcher(None, [t["key"] for t in ta], [t["key"] for t in tb], autojunk=False)
+    items = []
+    for tag, i1, i2, j1, j2 in sm.get_opcodes():
+        if tag == "equal":
+            for k in range(i2 - i1):
+                a, b = ta[i1 + k], tb[j1 + k]
+                if a["text"] != b["text"]:
+                    items.append({"a": a, "b": b, "cls": "chg", "types": [t for t, _ in classify_pair(a["text"], b["text"])]})
+                elif not ocr and (_style_diff(a, b) or _space_diff(a, b)):
+                    items.append({"a": a, "b": b, "cls": "fmt", "types": ["fmt"]})
+                else:
+                    items.append({"a": a, "b": b, "cls": "eq", "types": []})
+        elif tag == "replace":
+            A, B = ta[i1:i2], tb[j1:j2]
+            ja, jb = "".join(t["text"] for t in A), "".join(t["text"] for t in B)
+            if len(A) != len(B) and ja.casefold() == jb.casefold():
+                ta_join = " ".join(t["text"] for t in A)
+                tb_join = " ".join(t["text"] for t in B)
+                sa, sb = _char_segments(ta_join, tb_join)
+                items.append({"a": A[0], "b": B[0], "cls": "chg",
+                              "types": [t for t, _ in classify_pair(ta_join, tb_join)],
+                              "ref_segs": sa, "cand_segs": sb})
+                continue
+            m = min(len(A), len(B))
+            for k in range(m):
+                a, b = A[k], B[k]
+                items.append({"a": a, "b": b, "cls": "chg", "types": [t for t, _ in classify_pair(a["text"], b["text"])]})
+            for k in range(m, len(A)):
+                items.append({"a": A[k], "b": None, "cls": "del", "types": ["word_deleted"]})
+            for k in range(m, len(B)):
+                items.append({"a": None, "b": B[k], "cls": "ins", "types": ["word_added"]})
+        elif tag == "delete":
+            for k in range(i1, i2):
+                items.append({"a": ta[k], "b": None, "cls": "del", "types": ["word_deleted"]})
+        else:
+            for k in range(j1, j2):
+                items.append({"a": None, "b": tb[k], "cls": "ins", "types": ["word_added"]})
+    rows, cur = [], None
+    for it in items:
+        a, b = it["a"], it["b"]
+        if cur is None or (a and a["line"] != cur["ref_line"]) or (b and b["line"] != cur["cand_line"]):
+            if cur:
+                rows.append(cur)
+            cur = {"ref_line": a["line"] if a else None, "cand_line": b["line"] if b else None,
+                   "ref": [], "cand": [], "types": [], "cls": set()}
+        if it.get("ref_segs"):
+            cur["ref"] += it["ref_segs"]
+            cur["cand"] += it["cand_segs"]
+        else:
+            if a:
+                cur["ref"].append((a["text"], it["cls"]))
+            if b:
+                cur["cand"].append((b["text"], it["cls"]))
+        if a:
+            cur["ref_line"] = a["line"]
+        if b:
+            cur["cand_line"] = b["line"]
+        if it["cls"] != "eq":
+            cur["cls"].add(it["cls"])
+            for t in it["types"]:
+                if t not in cur["types"]:
+                    cur["types"].append(t)
+    if cur:
+        rows.append(cur)
+    return rows
+
+
+def _short(tid):
+    if tid == "fmt":
+        return "format change"
+    t = TYPES[tid]
+    return f"{t[1]} ({', '.join(str(r) for r in t[3])})"
+
+
+def _seg(segments, side):
+    out = []
+    for text, cls in segments:
+        e = "&nbsp;" if (cls in ("del", "ins", "chg") and text.strip() == "") else html.escape(text)
+        if cls == "eq":
+            out.append(e)
+        elif cls == "chg":
+            out.append(f"<del class='chg'>{e}</del>" if side == "ref" else f"<ins class='chg'>{e}</ins>")
+        elif cls == "fmt":
+            out.append(f"<span class='fmt'>{e}</span>")
+        elif cls == "del":
+            out.append(f"<del>{e}</del>" if side == "ref" else "<span class='ph'>[missing]</span>")
+        elif cls == "ins":
+            out.append("<span class='ph'>[added]</span>" if side == "ref" else f"<ins>{e}</ins>")
+    return " ".join(out)
+
+
+def diff_html(pages):
+    """The side-by-side comparison as one HTML block (two text columns, every difference marked)."""
+    out = []
+    for p in pages:
+        if not p["rows"]:
+            continue
+        out.append(f"<div class='lf-page'>Page {p['page']}"
+                   + (" (read by OCR)" if p.get("source") == "OCR" else "") + "</div>")
+        out.append("<table class='lf'><thead><tr><th>#</th><th>Reference text</th><th>#</th><th>Candidate text</th>"
+                   "<th>Difference</th></tr></thead><tbody>")
+        for r in p["rows"]:
+            if "chg" in r["cls"] or "del" in r["cls"] or "ins" in r["cls"]:
+                cls = "r-chg"
+            elif "fmt" in r["cls"]:
+                cls = "r-fmt"
+            else:
+                cls = "r-eq"
+            badge = " &middot; ".join(html.escape(_short(t)) for t in r["types"])
+            out.append(f"<tr class='{cls}'><td class='ln'>{r['ref_line'] or ''}</td><td dir='auto'>{_seg(r['ref'], 'ref')}</td>"
+                       f"<td class='ln'>{r['cand_line'] or ''}</td><td dir='auto'>{_seg(r['cand'], 'cand')}</td>"
+                       f"<td class='bd'>{badge}</td></tr>")
+        out.append("</tbody></table>")
+    return "".join(out)
+
+
+DIFF_CSS = """<style>
+.lf{width:100%;border-collapse:collapse;font-size:13px;margin:4px 0 18px}
+.lf th{background:#eef1f4;text-align:left;padding:4px 6px;border:1px solid #d5d9de;font-weight:600}
+.lf td{border:1px solid #e2e5e9;padding:4px 6px;vertical-align:top;line-height:1.5}
+.lf td.ln{width:34px;color:#8a8f96;text-align:right;font-variant-numeric:tabular-nums}
+.lf td.bd{width:230px;font-size:12px;color:#8a3b00}
+.lf tr.r-eq td{background:#fff}
+.lf tr.r-chg td{background:#fff6f6}
+.lf tr.r-fmt td{background:#fffaf0}
+.lf del{background:#ffd9d9;color:#a00000;text-decoration:line-through;padding:0 1px}
+.lf ins{background:#d8f5d8;color:#0a6b0a;text-decoration:none;padding:0 1px;border-bottom:2px solid #0a6b0a}
+.lf .fmt{background:#ffe9c7;border-bottom:2px solid #d98200}
+.lf .ph{color:#a00000;font-size:11px;font-style:italic;background:#f4f4f4;padding:0 2px}
+.lf-page{font-weight:700;margin:14px 0 4px}
+</style>"""
+
+
 # ---------------------------------------------------------------- run
 def _region(bb, color, s, pad=2):
     return {"x": int(bb[0] * s) - pad, "y": int(bb[1] * s) - pad,
@@ -634,7 +797,7 @@ def run(ref_bytes, cand_bytes, dpi=110, do_ocr=True):
     n = min(len(A), len(B))
     s = dpi / 72.0
     lang = _langs() if do_ocr else None
-    findings, notes = [], []
+    findings, notes, diff_pages = [], [], []
     overlays = {}
     for pi in range(n):
         a, b = A[pi], B[pi]
@@ -654,7 +817,9 @@ def run(ref_bytes, cand_bytes, dpi=110, do_ocr=True):
                 if not wa or not wb:
                     notes.append(_note(pg, f"OCR ({lang}) read no words on this page: the leaflet points could not be read as text. Compare this page visually."))
                 else:
-                    finds = _compare_tokens(_ocr_tokens(wa), _ocr_tokens(wb), pg, "OCR", ocr=True)
+                    oa, ob = _ocr_tokens(wa), _ocr_tokens(wb)
+                    finds = _compare_tokens(oa, ob, pg, "OCR", ocr=True)
+                    diff_pages.append({"page": pg, "rows": _diff_page(oa, ob, True), "source": "OCR"})
                     conf = min(min(w["conf"] for w in wa), min(w["conf"] for w in wb))
                     notes.append(_note(pg, f"No text layer: wording read by OCR ({lang}), lowest word confidence {conf:.0f}%. "
                                            f"Every finding from this page is OCR-derived and must be confirmed visually. "
@@ -667,6 +832,7 @@ def run(ref_bytes, cand_bytes, dpi=110, do_ocr=True):
                             rb.append(_region(f["bbox_cand"], ORANGE if f["type_id"] in ATTR_TYPE.values() else RED, s))
         else:
             finds = _compare_tokens(ta, tb, pg, "native PDF", sw=(a["space_w"], b["space_w"]))
+            diff_pages.append({"page": pg, "rows": _diff_page(ta, tb, False), "source": "native PDF"})
             findings += finds
             for f in finds:
                 col = ORANGE if f["type_id"] in ATTR_TYPE.values() else RED
@@ -695,8 +861,18 @@ def run(ref_bytes, cand_bytes, dpi=110, do_ocr=True):
                          "metadata": {"page size": f"{B[0]['w']:.0f}x{B[0]['h']:.0f} pt" if B else ""}},
            "settings": {"mode": "Upload Leaflet: the leaflet difference types only", "dpi": dpi, "ocr": bool(do_ocr and lang), "ocr_lang": lang},
            "overall": overall, "counts": counts, "rows": rows,
-           "findings": findings, "notes": notes, "coverage": coverage(A, B, n, lang)}
+           "findings": findings, "notes": notes, "coverage": coverage(A, B, n, lang),
+           "diff": {"pages": diff_pages, "summary": _summary(diff_pages, findings)}}
     return res, overlays
+
+
+def _summary(diff_pages, findings):
+    changed = sum(1 for p in diff_pages for r in p["rows"] if r["cls"] & {"chg", "del", "ins"})
+    fmt = sum(1 for p in diff_pages for r in p["rows"] if r["cls"] == {"fmt"})
+    total_lines = sum(len(p["rows"]) for p in diff_pages)
+    by_type = Counter(f["type_id"] for f in findings)
+    return {"changed_lines": changed, "format_lines": fmt, "lines": total_lines,
+            "differences": len(findings), "by_type": by_type.most_common()}
 
 
 def _render_rgb(data, idx, dpi):
@@ -793,6 +969,7 @@ def to_html(res, ref_name, cand_name, overlays=None):
     notes = "".join(f"<li dir='auto'><b>Page {html.escape(str(nt['page'] or '-'))}</b>: {html.escape(nt['text'])}</li>" for nt in res["notes"])
     cov = "".join(f"<tr><td>{html.escape(c['rows'])}</td><td dir='auto'>{html.escape(c['type'])}</td>"
                   f"<td>{html.escape(c['status'])}</td><td dir='auto'>{html.escape(c['how'])}</td></tr>" for c in res["coverage"])
+    diff_table = diff_html(res.get("diff", {}).get("pages", [])) or "<p>No text differences.</p>"
     imgs = ""
     for page, (ov, regions) in (overlays or {}).items():
         imgs += (f"<h3>Page {html.escape(str(page))}: {len(regions)} marked area(s)</h3>"
@@ -807,7 +984,10 @@ td,th{{border:1px solid #ccc;padding:5px 7px;font-size:13px;text-align:left;vert
 <b>Candidate:</b> {html.escape(cand_name)} ({res['candidate']['pages']} page(s), sha256 {res['candidate']['sha256']})<br>
 <b>Generated:</b> {html.escape(res['generated'])}<br><b>Scope:</b> {html.escape(res['settings']['mode'])}</p>
 <h2>{html.escape(res['overall'])}</h2>
-<h3>Differences</h3>
+{DIFF_CSS}
+<h3>Text comparison (Reference against Candidate)</h3>
+{diff_table}
+<h3>Differences list</h3>
 <table><tr><th>Page</th><th>Row</th><th>Type</th><th>Status</th><th>Reference</th><th>Candidate</th><th>Detail</th></tr>{body}</table>
 {('<h3>Page notes</h3><ul>' + notes + '</ul>') if notes else ''}
 {imgs}
