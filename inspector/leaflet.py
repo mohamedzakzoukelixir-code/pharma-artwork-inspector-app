@@ -727,31 +727,43 @@ def _rows(findings, notes, n, na, nb):
 
 
 def coverage(A, B, n, lang):
-    """Every checklist row: was it checked in this run, and how."""
-    text_pages = sum(1 for i in range(n)
-                     if not ((min(len(A[i]["tokens"]), len(B[i]["tokens"])) < 3
-                              and (min(A[i]["draws"], B[i]["draws"]) > 20 or min(A[i]["imgs"], B[i]["imgs"]) > 0))
-                             or (min(len(A[i]["tokens"]), len(B[i]["tokens"])) < 20
-                                 and min(A[i]["draws"], B[i]["draws"]) > 200)))
+    """Every checklist row: was it checked in this run, and how. Never Pass for a point that was not read."""
+    def text_ok(i):
+        return not (min(len(A[i]["tokens"]), len(B[i]["tokens"])) < 3
+                    and (min(A[i]["draws"], B[i]["draws"]) > 20 or min(A[i]["imgs"], B[i]["imgs"]) > 0)
+                    or (min(len(A[i]["tokens"]), len(B[i]["tokens"])) < 20
+                        and min(A[i]["draws"], B[i]["draws"]) > 200))
+    text_pages = sum(1 for i in range(n) if text_ok(i))
     ocr_pages = n - text_pages
+    spacing = {"leading_space", "trailing_space", "multi_space", "space_between_words", "space_in_word", "tab_vs_space"}
     out = []
     for tid, ar, en, rows_ in TYPE_ROWS:
-        if tid in ATTR_TYPE.values() and text_pages == 0:
-            state, how = S.NOT_VERIFIABLE, "No text layer on any page: font data cannot be read. OCR cannot prove it."
+        if tid in ATTR_TYPE.values():
+            if text_pages == 0:
+                state, how = S.NOT_VERIFIABLE, "No text layer: font, size, bold, italic, underline, strikethrough and colour cannot be read from an image, and OCR cannot prove them."
+            elif ocr_pages:
+                state, how = S.REVIEW, f"Checked on the {text_pages} page(s) with a text layer; NOT checked on the {ocr_pages} page(s) read by OCR."
+            else:
+                state, how = S.PASS, f"Checked on all {text_pages} page(s) from the text layer."
+        elif tid in spacing:
+            if text_pages == 0:
+                state, how = S.NOT_VERIFIABLE, "Spacing is read from the exact characters of the text layer. A page read by OCR gives word boxes only, so these points are not verified."
+            elif ocr_pages:
+                state, how = S.REVIEW, f"Checked on the {text_pages} page(s) with a text layer; NOT checked on the {ocr_pages} page(s) read by OCR."
+            elif tid == "tab_vs_space":
+                state, how = S.PASS, "Checked from the tab character in the PDF, and from the measured gap between words when the PDF has no tab character (a geometric hint, shown as Requires Human Review)."
+            else:
+                state, how = S.PASS, f"Checked on all {text_pages} page(s) from the exact characters of the text layer."
         elif text_pages == 0 and not lang:
-            state, how = S.NOT_VERIFIABLE, "No text layer and no OCR: wording could not be read."
-        elif tid == "tab_vs_space":
-            state, how = S.PASS, "Checked from the tab character in the PDF, and from the measured gap between words when the PDF has no tab character (geometric hint, shown as Requires Human Review)."
-        elif tid in ATTR_TYPE.values():
-            state, how = S.PASS, f"Checked on the {text_pages} page(s) with a text layer" + (f"; NOT checked on {ocr_pages} page(s) read by OCR" if ocr_pages else "")
-        elif tid in ("underline", "strike"):
+            state, how = S.NOT_VERIFIABLE, "No text layer and no OCR: the words could not be read."
+        elif text_pages == 0:
+            state, how = S.REVIEW, f"No text layer: read by OCR only on the {ocr_pages} page(s). Every finding needs visual confirmation and the reading is not exact."
+        elif ocr_pages:
+            state, how = S.REVIEW, f"Checked on the {text_pages} page(s) with a text layer; NOT checked on the {ocr_pages} page(s) read by OCR."
+        elif tid == "underline" or tid == "strike":
             state, how = S.PASS, "Detected from the thin lines drawn under or across the text (not a font attribute in PDF)."
-        elif tid in ("leading_space", "trailing_space"):
-            state, how = S.PASS, "Checked at line starts and line ends. A PDF often drops these spaces: a missing finding is not proof they are absent."
-        elif tid in ("arabic_digits",):
-            state, how = S.PASS, "Checked: Arabic-Indic and Western digits are compared as different digit sets."
         else:
-            state, how = S.PASS, f"Checked on the {text_pages} page(s) with a text layer" + (f"; {ocr_pages} page(s) read by OCR only" if ocr_pages else "")
+            state, how = S.PASS, f"Checked on all {text_pages} page(s) from the text layer."
         out.append({"rows": ", ".join(str(r) for r in rows_), "type": f"{en} / {ar}", "status": state, "how": how})
     return out
 
