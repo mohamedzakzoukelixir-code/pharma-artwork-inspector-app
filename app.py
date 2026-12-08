@@ -1,3 +1,4 @@
+import html
 import json
 import streamlit as st
 from inspector import engine, leaflet, report, specs, status as S
@@ -8,6 +9,8 @@ st.set_page_config(page_title=TITLE, page_icon="🔍", layout="wide")
 st.markdown("""<style>
 .block-container{padding-top:2rem}
 div[data-testid=stMetric]{background:#f7f7f8;border-radius:8px;padding:8px 12px;border-top:3px solid #bbb}
+.lchip{display:inline-block;background:#f2f4f7;border:1px solid #dfe3e8;border-radius:12px;padding:1px 8px;margin:2px 4px 6px 0;font-size:12px}
+.lf-legend{font-size:12px;color:#555;margin:2px 0 10px}
 </style>""", unsafe_allow_html=True)
 st.title(TITLE)
 st.warning(report.BANNER)
@@ -159,10 +162,27 @@ file is **Not Verifiable**, never Pass. Pages without a text layer are read by O
         cols = st.columns(len(S.ALL))
         for col, s in zip(cols, S.ALL):
             col.metric(s, res["counts"][s])
-        t1, t2, t3, t4 = st.tabs(["Differences", "Highlighted pages", "What was checked", "Download"])
+        sm = res["diff"]["summary"]
+        st.markdown(f"**{sm['lines_changed']} line(s) differ** ({sm['lines_format']} format-only) out of {sm['lines']} line(s) compared, "
+                    f"{sm['differences']} difference(s) in {len(sm['by_type'])} type(s).")
+        if sm["by_type"]:
+            st.markdown(" ".join(f"<span class='lchip'>{html.escape(leaflet._short(t))}: <b>{n}</b></span>"
+                                 for t, n in sm["by_type"]), unsafe_allow_html=True)
+        t1, t2, t3, t4, t5 = st.tabs(["Text comparison", "Differences list", "Highlighted pages", "What was checked", "Download"])
         with t1:
+            st.markdown(leaflet.DIFF_CSS + "<div class='lf-legend'>"
+                        "<del class='chg'>red, struck</del> = in the Reference only or changed &nbsp; "
+                        "<ins class='chg'>green</ins> = in the Candidate only or changed &nbsp; "
+                        "<span class='fmt'>orange</span> = same words, format (font, size, bold, italic, underline, colour) or spacing changed"
+                        "</div>", unsafe_allow_html=True)
             for nt in res["notes"]:
                 (st.warning if nt["status"] == S.NOT_VERIFIABLE else st.info)(f"Page {nt['page'] or '-'}: {nt['text']}")
+            body = leaflet.diff_html(res["diff"]["pages"])
+            if body:
+                st.markdown(body, unsafe_allow_html=True)
+            else:
+                st.info("No text differences to show. Check 'What was checked' for points that stay unverified.")
+        with t2:
             if res["findings"]:
                 only = st.multiselect("Filter by type", sorted({f"{f['type_en']} / {f['type_ar']}" for f in res["findings"]}),
                                       default=sorted({f"{f['type_en']} / {f['type_ar']}" for f in res["findings"]}))
@@ -173,8 +193,8 @@ file is **Not Verifiable**, never Pass. Pages without a text layer are read by O
                 st.caption(f"{len(rows)} difference(s). The Row column is the row number in the leaflet checklist.")
                 st.dataframe(rows, use_container_width=True, hide_index=True)
             else:
-                st.info("No differences in the leaflet points that could be read. Check 'What was checked' for points that stay unverified.")
-        with t2:
+                st.info("No differences in the leaflet points that could be read.")
+        with t3:
             st.caption("Red: wording, spacing, punctuation, numbers or characters. Orange: bold, italic, underline, strikethrough, colour, size or font.")
             if not overlays:
                 st.info("No differences to mark.")
@@ -187,10 +207,10 @@ file is **Not Verifiable**, never Pass. Pages without a text layer are read by O
                     if key in overlays:
                         ov, regions = overlays[key]
                         col.image(report.overlay_image(ov, regions), caption=f"{label}: {len(regions)} marked area(s)", use_container_width=True)
-        with t3:
+        with t4:
             st.dataframe(res["coverage"], use_container_width=True, hide_index=True)
             st.caption("Every row of the leaflet checklist is listed here with what was checked in this run.")
-        with t4:
+        with t5:
             st.download_button("Download leaflet findings (CSV)", leaflet.to_csv(res), "leaflet_findings.csv", "text/csv", key="lcsv")
             st.download_button("Download leaflet report (HTML)", leaflet.to_html(res, rn, cn, overlays), "leaflet_report.html", "text/html", key="lhtml")
 
