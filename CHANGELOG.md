@@ -1,4 +1,9 @@
 # Changelog
+## 0.6.0
+- New **Upload Leaflet** tab. It compares two leaflet PDFs on the leaflet difference types only, and nothing else runs there: letter case (Capital/Small, Uppercase, case inside a word), bold, italic, underline, strikethrough, spacing (inside a word, leading, trailing, double space, space missing or added between words), character errors (extra, missing, replaced, repeated, swapped, letter against digit), punctuation, symbols (@ # $ _ - / \ + = *), numbers (digit changed, thousands separator, leading zero, zero after the decimal point, Arabic-Indic and Western digits, fraction form), look-alike characters (O/0, I/l, rn/m, Latin against Cyrillic), dash and quote forms, text colour, font size, font family, word order, word replaced/added/deleted, line break and tab instead of space.
+- Every difference is labelled with its type and the row number of the leaflet checklist, and a **What was checked** panel lists all 69 rows with how each one was checked in that run.
+- A page with no text layer is read by OCR so the same points can still be compared; those findings are marked OCR and need visual confirmation, and font attributes on that page stay Not Verifiable.
+- Tests: 116 passing, 1 skipped (Arabic OCR needs the Arabic language pack).
 ## 0.5.1
 - Password-protected (encrypted) PDFs are detected before analysis and reported as Unsupported / Not Verifiable: nothing is compared, no password is tried, and the message says this is not the same as outlined text. PDFs with owner-password restrictions only are read and flagged for review.
 - OCR that reads no words in changed regions is Not Verifiable instead of "no differences".
