@@ -163,7 +163,7 @@ file is **Not Verifiable**, never Pass. Pages without a text layer are read by O
         for col, s in zip(cols, S.ALL):
             col.metric(s, res["counts"][s])
         sm = res["diff"]["summary"]
-        st.markdown(f"**{sm['lines_changed']} line(s) differ** ({sm['lines_format']} format-only) out of {sm['lines']} line(s) compared, "
+        st.markdown(f"**{sm['changed_lines']} line(s) differ** ({sm['format_lines']} format-only) out of {sm['lines']} line(s) compared, "
                     f"{sm['differences']} difference(s) in {len(sm['by_type'])} type(s).")
         if sm["by_type"]:
             st.markdown(" ".join(f"<span class='lchip'>{html.escape(leaflet._short(t))}: <b>{n}</b></span>"
