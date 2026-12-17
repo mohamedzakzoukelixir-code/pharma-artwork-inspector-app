@@ -3,3 +3,4 @@ pymupdf==1.28.2
 numpy>=2.2.6
 pillow==12.3.0
 zxing-cpp==3.1.1
+# 2026-12-17: redeploy to load the new glyph reader
