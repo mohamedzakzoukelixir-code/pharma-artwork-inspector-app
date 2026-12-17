@@ -1,7 +1,7 @@
 import html
 import json
 import streamlit as st
-from inspector import engine, leaflet, report, specs, status as S
+from inspector import engine, leaflet, leaflet_wording, report, specs, status as S
 from inspector.pdf_analysis import UnsupportedPDF
 
 TITLE = report.TITLE
@@ -124,7 +124,67 @@ def _artwork():
             st.download_button("Download report (JSON)", report.to_json(res, rn, cn), "inspection_report.json", "application/json")
 
 
+def _wording_only():
+    """The verdict is based on extracted text, never an AI judgment."""
+    st.caption("Compare wording in reading order, without fonts, styling, spacing or pagination. "
+               "Case, punctuation and digits are checked. Scans and uncertain readings require human review.")
+    c1, c2 = st.columns(2)
+    def reset():
+        st.session_state.pop("wording_result", None)
+
+    ref = c1.file_uploader("Reference leaflet (PDF)", type="pdf", key="wording_ref", on_change=reset)
+    cand = c2.file_uploader("Candidate leaflet (PDF)", type="pdf", key="wording_cand", on_change=reset)
+    if st.button("Compare wording", disabled=not (ref and cand), type="primary", key="wording_run"):
+        reset()
+        try:
+            with st.spinner("Reading and comparing the two PDFs..."):
+                st.session_state["wording_result"] = leaflet_wording.compare(ref.getvalue(), cand.getvalue())
+        except UnsupportedPDF as exc:
+            st.error(f"Wording could not be verified. {exc}")
+        except Exception:
+            st.error("Wording could not be verified. Check that both files are valid PDFs.")
+    result = st.session_state.get("wording_result")
+    if not (ref and cand and result):
+        return
+    findings = result["differences"]
+    box = st.warning if result["review"] else (st.error if findings else st.success)
+    box(result["verdict"])
+    for side in ("reference", "candidate"):
+        pages = result[f"{side}_pages"]
+        for source, label in (("OCR", "OCR, visual confirmation required"),
+                              ("Unreadable", "could not be read"),
+                              ("Text layer + review", "text layer may be incomplete")):
+            numbers = ", ".join(str(p.number) for p in pages if p.source == source)
+            if numbers:
+                st.caption(f"{side.title()} page(s) {numbers}: {label}.")
+    if result["joins"]:
+        st.caption(f"Joined {result['joins']} word wrap(s) at line or page boundaries.")
+    if findings:
+        st.caption("Each row is one contiguous change. Page numbers refer to each file's own pagination.")
+        for n, f in enumerate(findings, 1):
+            st.markdown(f"**{n}. {f['type']}**")
+            c1, c2 = st.columns(2)
+            for col, side in ((c1, "reference"), (c2, "candidate")):
+                col.caption(f"{side.title()} | Page(s): {f[f'{side}_pages']}")
+                text = html.escape(f[side]).replace("\n", "<br>") or "(no text)"
+                col.markdown(f"<div dir='auto' style='overflow-wrap:anywhere'>{text}</div>", unsafe_allow_html=True)
+    rows = [{"File": side.title(), "Page": p.number, "Source": p.source, "Review note": p.detail}
+            for side in ("reference", "candidate") for p in result[f"{side}_pages"]]
+    with st.expander("How each page was read", expanded=result["review"]):
+        st.dataframe(rows, hide_index=True, width="stretch")
+    st.caption("Reading order comes from each PDF. For complex columns or mixed layouts, check that order "
+               "and any outlined or image text against the page. This result is not release approval.")
+
+
 def _leaflet_tab():
+    mode = st.radio("Leaflet comparison mode", ["Wording only", "69-point leaflet checklist"], horizontal=True)
+    if mode == "Wording only":
+        _wording_only()
+    else:
+        _leaflet_checklist()
+
+
+def _leaflet_checklist():
     st.markdown("""
 **Upload Leaflet**: compares two leaflet PDFs on the leaflet difference types only. Nothing else is checked in this tab
 (no pixel diff, no barcodes, no images, no page geometry).
