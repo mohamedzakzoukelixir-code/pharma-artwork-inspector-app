@@ -125,10 +125,12 @@ def _artwork():
 
 
 def _wording_only():
-    """The verdict is based on extracted text, never an AI judgment."""
-    st.caption("Compare wording in reading order, without fonts, styling, spacing or pagination. "
-               "Case, punctuation and digits are checked. Scans and uncertain readings require human review.")
+    """The verdict is based on text read from the PDF, never an AI judgment."""
+    st.caption("Compares wording only: every letter, digit and word, read from each PDF with the correct "
+               "order for Arabic, Latin and numbers. Fonts, sizes, spacing and pagination are ignored. "
+               "Scans are read by OCR and always need visual confirmation.")
     c1, c2 = st.columns(2)
+
     def reset():
         st.session_state.pop("wording_result", None)
 
@@ -147,33 +149,46 @@ def _wording_only():
     if not (ref and cand and result):
         return
     findings = result["differences"]
+    confirmed = [f for f in findings if not f.get("uncertain")]
     box = st.warning if result["review"] else (st.error if findings else st.success)
     box(result["verdict"])
+    st.caption(f"Read {result['words']['reference']} words from the reference and "
+               f"{result['words']['candidate']} from the candidate, page by page.")
+    for note in result.get("notes", []):
+        st.info(note)
     for side in ("reference", "candidate"):
         pages = result[f"{side}_pages"]
-        for source, label in (("OCR", "OCR, visual confirmation required"),
-                              ("Unreadable", "could not be read"),
-                              ("Text layer + review", "text layer may be incomplete")):
+        for source, label in (("OCR", "read by OCR, visual confirmation required"),
+                              ("Unreadable", "could not be read")):
             numbers = ", ".join(str(p.number) for p in pages if p.source == source)
             if numbers:
                 st.caption(f"{side.title()} page(s) {numbers}: {label}.")
     if result["joins"]:
         st.caption(f"Joined {result['joins']} word wrap(s) at line or page boundaries.")
     if findings:
-        st.caption("Each row is one contiguous change. Page numbers refer to each file's own pagination.")
+        st.caption("Each row is one contiguous change. Page numbers refer to each file's own pagination. "
+                   "A row marked OCR is a reading of the scanned page, not a confirmed change.")
         for n, f in enumerate(findings, 1):
-            st.markdown(f"**{n}. {f['type']}**")
+            title = f"**{n}. {f['type']}**" + ("  ·  OCR reading, confirm visually" if f.get("uncertain") else "")
+            st.markdown(title)
             c1, c2 = st.columns(2)
             for col, side in ((c1, "reference"), (c2, "candidate")):
                 col.caption(f"{side.title()} | Page(s): {f[f'{side}_pages']}")
                 text = html.escape(f[side]).replace("\n", "<br>") or "(no text)"
                 col.markdown(f"<div dir='auto' style='overflow-wrap:anywhere'>{text}</div>", unsafe_allow_html=True)
-    rows = [{"File": side.title(), "Page": p.number, "Source": p.source, "Review note": p.detail}
+            context = f.get("context") or {}
+            if context.get("before") or context.get("after"):
+                st.caption("… " + " ".join(x for x in (context.get("before", ""), "[[ change ]]",
+                                                        context.get("after", "")) if x) + " …")
+    rows = [{"File": side.title(), "Page": p.number, "How it was read": p.source, "Words": p.words,
+             "Reading notes": " ".join(p.notes)}
             for side in ("reference", "candidate") for p in result[f"{side}_pages"]]
     with st.expander("How each page was read", expanded=result["review"]):
         st.dataframe(rows, hide_index=True, width="stretch")
-    st.caption("Reading order comes from each PDF. For complex columns or mixed layouts, check that order "
-               "and any outlined or image text against the page. This result is not release approval.")
+        st.caption("Text layer: the PDF's own text, read glyph by glyph with Arabic, Latin and digit order restored. "
+                   "OCR: read from the page image with low-confidence words dropped. Invisible text is skipped.")
+    st.caption("This is a wording check only. It is not release approval, and any page read by OCR needs a "
+               "visual check against the printed page.")
 
 
 def _leaflet_tab():
