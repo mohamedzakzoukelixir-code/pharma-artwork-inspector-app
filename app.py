@@ -152,9 +152,11 @@ def _wording_only():
     confirmed = [f for f in findings if not f.get("uncertain")]
     box = st.warning if result["review"] else (st.error if findings else st.success)
     box(result["verdict"])
-    st.caption(f"Read {result['words']['reference']} words from the reference and "
-               f"{result['words']['candidate']} from the candidate, page by page.")
-    for note in result.get("notes", []):
+    words = result.get("words") or {}
+    if words:
+        st.caption(f"Read {words.get('reference', 0)} words from the reference and "
+                   f"{words.get('candidate', 0)} from the candidate, page by page.")
+    for note in result.get("notes") or []:
         st.info(note)
     for side in ("reference", "candidate"):
         pages = result[f"{side}_pages"]
@@ -163,7 +165,7 @@ def _wording_only():
             numbers = ", ".join(str(p.number) for p in pages if p.source == source)
             if numbers:
                 st.caption(f"{side.title()} page(s) {numbers}: {label}.")
-    if result["joins"]:
+    if result.get("joins"):
         st.caption(f"Joined {result['joins']} word wrap(s) at line or page boundaries.")
     if findings:
         st.caption("Each row is one contiguous change. Page numbers refer to each file's own pagination. "
@@ -180,8 +182,8 @@ def _wording_only():
             if context.get("before") or context.get("after"):
                 st.caption("… " + " ".join(x for x in (context.get("before", ""), "[[ change ]]",
                                                         context.get("after", "")) if x) + " …")
-    rows = [{"File": side.title(), "Page": p.number, "How it was read": p.source, "Words": p.words,
-             "Reading notes": " ".join(p.notes)}
+    rows = [{"File": side.title(), "Page": p.number, "How it was read": p.source,
+             "Words": getattr(p, "words", 0), "Reading notes": " ".join(getattr(p, "notes", []) or [])}
             for side in ("reference", "candidate") for p in result[f"{side}_pages"]]
     with st.expander("How each page was read", expanded=result["review"]):
         st.dataframe(rows, hide_index=True, width="stretch")
